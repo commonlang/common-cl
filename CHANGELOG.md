@@ -4,6 +4,9 @@ Changes go under **Unreleased** as they are made. `make release VERSION=X.Y.Z` t
 
 ## Unreleased
 
+- Faster `repeat` loops that set numbers or fill text with numbers. Common
+  now reads the math once and reuses the work on later turns.
+
 - Fixed: a wrong word before `of` now gets pointed to the right one. `length of
   name`, `upper of name` and a misspelling like `uppercse of name` used to say
   only that `of` "needs a record from the database". The error now adds
