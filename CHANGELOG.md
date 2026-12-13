@@ -4,6 +4,8 @@ Changes go under **Unreleased** as they are made. `make release VERSION=X.Y.Z` t
 
 ## Unreleased
 
+- The development server serves JavaScript files with the JavaScript MIME type.
+
 - Faster `repeat` loops that set numbers or fill text with numbers. Common
   now reads the math once and reuses the work on later turns.
 

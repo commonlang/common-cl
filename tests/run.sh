@@ -485,6 +485,8 @@ u=http://127.0.0.1:$port/
 h=$(curl -s -D - -o /dev/null $u)
 echo "$h" | grep -q '^X-Content-Type-Options: nosniff'              || fail "responses say nosniff"
 echo "$h" | grep -q '^X-Frame-Options: SAMEORIGIN'                  || fail "responses refuse frames on other sites"
+echo 'console.log(1)' > "$t/app.js"
+curl -s -D - -o /dev/null "${u}app.js" | grep -q '^Content-Type: text/javascript' || fail "the browser can load JavaScript"
 pkill -f "cl serve $port"
 printf 'a=1' | SCRIPT_FILENAME=$t/index.html REQUEST_METHOD=POST CONTENT_LENGTH=3 HTTP_HOST=site.com HTTP_ORIGIN=https://evil.example ./cl cgi | grep -q '^Status: 403' || fail "cgi refuses a POST from another site"
 printf 'a=1' | SCRIPT_FILENAME=$t/index.html REQUEST_METHOD=POST CONTENT_LENGTH=3 HTTP_HOST=site.com HTTP_ORIGIN=https://site.com ./cl cgi | grep -q 'got 1' || fail "cgi takes a POST from the same site"
