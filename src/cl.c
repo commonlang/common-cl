@@ -3716,6 +3716,7 @@ typedef struct {
 
 static const char *mime_type(const char *path) {
     if (ends_with(path, ".html")) return "text/html; charset=utf-8";
+    if (ends_with(path, ".js")) return "text/javascript; charset=utf-8";
     if (ends_with(path, ".css"))  return "text/css";
     if (ends_with(path, ".png"))  return "image/png";
     if (ends_with(path, ".jpg") || ends_with(path, ".jpeg")) return "image/jpeg";
