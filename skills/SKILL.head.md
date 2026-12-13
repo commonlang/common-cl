@@ -1,6 +1,6 @@
 ---
 name: common
-description: Write, read and debug Common (CL), a plain-English language for web pages. Use when a project has .html pages with <cl> ... </cl> blocks, when the user mentions Common, CL or the cl interpreter, or when asked to build a page, form or site in Common. Covers the one accepted form of every word, the traps that come from other languages, the safety rules for visitor values, and how to check a page with cl before finishing.
+description: Write, read and debug Common (CL) web pages. Use for Common language syntax, embedded CL blocks, forms, database queries and testing pages with the cl interpreter.
 ---
 
 # Writing Common (CL)
@@ -10,10 +10,11 @@ inside an `.html` page; everything outside the blocks is sent as written. The
 `cl` program runs the page on the server and replaces each block with what it
 showed.
 
-You have not seen Common in training. Do not guess from PHP, Python or
-English: Common has exactly one form for every word and refuses everything
-else. The full vocabulary is at the end of this file. When unsure, run
-`cl words`.
+Common accepts one form for each word. Check the vocabulary below or run
+`cl words` with the interpreter that serves the page. It also lists the
+available modules. In the Common repository, run `make` and use `./cl` in
+place of `cl` below. An installed copy may be older. Restart a running
+`cl serve` process after rebuilding if it needs to use the new binary.
 
 ```
 <cl>
@@ -53,6 +54,29 @@ cl words                              # every word, one form each
   for `cl serve`) and only really sends under `cl cgi`. Each send is also
   counted in `mail.log` next to it: after 20 in an hour, sending stops with an
   error. Delete `mail.log` to reset the count while testing.
+
+## Repeating calculations
+
+Use ordinary `repeat` syntax. This page prints `Total 110`.
+
+```
+<cl>
+  set n to 0
+  set total to 0
+  repeat 10 times
+    set n to n + 1
+    set total to total + n * 2
+  end
+  show "Total [total]"
+</cl>
+```
+
+For loops of eight or more turns, Common can reuse the math in simple
+`set` lines, including numbers inside text. This works automatically for
+eligible additions, subtractions and multiplications. Loops with `until`,
+division or visitor input use the ordinary interpreter. Code run through
+`try` keeps its 20,000-step limit. To time a page, run it directly with
+`cl page.html` outside the playground, using only code you trust.
 
 ## The rules
 

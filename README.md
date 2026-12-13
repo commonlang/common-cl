@@ -5,6 +5,10 @@ Website: [commonlang.org](https://commonlang.org).
 Code lives in HTML pages inside `<cl>` tags, and the server runs it before the
 page reaches the browser, the way PHP works. The browser never sees Common.
 
+**One million loop iterations in 25 milliseconds.** Common ran our arithmetic
+benchmark **9.7× faster** and built text with numbers **7.9× faster** than
+the previous interpreter. [See the measurements](#speed).
+
 ```html
 <cl>
   set visitor to query "name"
@@ -52,6 +56,26 @@ make test                     # run the tests
 
 Then open http://localhost:8000/hello. Any `.html` file in the folder is a
 page, at its name without the extension.
+
+## Speed
+
+Common now reads the math in a simple `repeat` loop once and reuses it on
+later turns. Your existing pages get the improvement without any new syntax.
+
+| What the page does | [Before](https://github.com/commonlang/common-cl/commit/7374e1a) | [After](https://github.com/commonlang/common-cl/commit/59f091d) | Speedup |
+| --- | ---: | ---: | ---: |
+| Add twice the counter to a running total 1,000,000 times | 242.0 ms | 24.9 ms | **9.7×** |
+| Build a line of HTML with two numbers 200,000 times | 181.0 ms | 22.9 ms | **7.9×** |
+
+Run `make bench` for a quick timing on your machine. Each page prints only
+its final result. Both versions produced identical output.
+
+We timed 15 runs of each [benchmark page](Makefile) after four warmups,
+alternating the two builds on an Apple M1 running macOS 26.2. The table shows
+median elapsed time including startup. Both builds used Apple Clang 14.0.3
+with `-O2`, SQLite, PostgreSQL and curl. These figures cover the two loops.
+Database queries, HTTP requests and playground code run through `try` are
+outside the measurements.
 
 ## The language in one screen
 
@@ -104,20 +128,23 @@ A guided tour of the basics: [docs/basics.md](docs/basics.md).
 
 ## Writing Common with an AI agent
 
-AI coding agents have not seen Common, and Common refuses guesses. Give them
-the skill in `skills/common/`: the one accepted form of every word, the traps
-from other languages, the safety rules, and tested example pages.
+The [Common skill](skills/common/SKILL.md) gives an agent the accepted form
+of each word, visitor safety rules and tested example pages.
+
+For Claude Code, run these commands from the repository root to install or
+refresh the skill for all projects. This updates the files in
+`~/.claude/skills/common/`.
 
 ```sh
-# Claude Code, for every project:
-mkdir -p ~/.claude/skills && cp -R skills/common ~/.claude/skills/
-# or for one project: copy it to that project's .claude/skills/
+make agents
+mkdir -p ~/.claude/skills/common
+cp -R skills/common/. ~/.claude/skills/common/
 ```
 
-Other agents can read `skills/common/SKILL.md` directly, for example by
-pointing to it from the project's `AGENTS.md`. The word list in it is generated
-from the interpreter (`cl words --markdown`), so it always matches the version
-you built. `AGENTS.md` in this repository is for agents working on Common itself.
+For one project, use its `.claude/skills/common/` folder instead. Other
+agents can read `skills/common/SKILL.md` directly. The guide comes from
+`skills/SKILL.head.md` and the interpreter's dictionary. Run `make agents`
+after changing either source, then refresh any installed copies.
 
 ## Layout
 
