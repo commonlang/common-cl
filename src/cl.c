@@ -1730,19 +1730,30 @@ static int unsafe_scheme(const char *s) {
    read each time, as before. */
 #define HOLE_CACHE 1024
 static struct { char *src; size_t len; Tok *t; int n; } g_holes[HOLE_CACHE];
-static void hole_tokens(const char *src, size_t len, Toks *U) {
+static unsigned hole_slot(const char *src, size_t len) {
     unsigned h = 2166136261u;
     for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)src[i]) * 16777619u;
     for (unsigned k = h % HOLE_CACHE, tries = 0; tries < 8; k = (k + 1) % HOLE_CACHE, tries++) {
         if (g_holes[k].src && g_holes[k].len == len && memcmp(g_holes[k].src, src, len) == 0) {
-            memset(U, 0, sizeof *U); U->t = g_holes[k].t; U->n = g_holes[k].n; return;
+            return k;
         }
-        if (!g_holes[k].src) {
-            tokenize(src, len, U);
-            live_drop(U);                                   /* kept for the life of the program */
-            g_holes[k].src = xstrndup(src, len); g_holes[k].len = len; g_holes[k].t = U->t; g_holes[k].n = U->n;
-            U->cap = 0; return;
-        }
+        if (!g_holes[k].src) return k;
+    }
+    return HOLE_CACHE;
+}
+static int cached_hole(unsigned k, Toks *U) {
+    if (k == HOLE_CACHE || !g_holes[k].src) return 0;
+    *U = (Toks){ g_holes[k].t, g_holes[k].n, 0, 0 };
+    return 1;
+}
+static void hole_tokens(const char *src, size_t len, Toks *U) {
+    unsigned k = hole_slot(src, len);
+    if (cached_hole(k, U)) return;
+    if (k != HOLE_CACHE) {
+        tokenize(src, len, U);
+        live_drop(U);
+        g_holes[k].src = xstrndup(src, len); g_holes[k].len = len; g_holes[k].t = U->t; g_holes[k].n = U->n;
+        U->cap = 0; return;
     }
     tokenize(src, len, U);                                  /* no room: an ordinary, owned token list */
     U->cap = -1;
@@ -3105,6 +3116,178 @@ static int exec_if(Env *e, Lines *L, int i, Toks *T, Buf *out) {
     }
 }
 
+/* After the first turn of a long repeat, the normal interpreter has checked
+   every line and created its variables. For straight runs of assignments we
+   can now bind numbers directly to their slots. No calls, new names, changes
+   of type or visitor values are allowed. A plan lives for this repeat only.
+   Anything we cannot prove safe goes back to the ordinary interpreter. */
+#define LOOP_OPS 128
+typedef enum { L_ADD, L_SUB, L_MUL, L_STORE, L_TEXT, L_COPY, L_NUMBER, L_END } LoopKind;
+typedef struct {
+    LoopKind kind;
+    double *a, *b, *dest, result;
+    Value *text;
+    const char *literal;
+    size_t len;
+} LoopOp;
+typedef struct { LoopOp ops[LOOP_OPS]; int n; } LoopPlan;
+
+static LoopOp *loop_emit(LoopPlan *p, LoopKind kind) {
+    if (p->n == LOOP_OPS) return NULL;
+    LoopOp *op = &p->ops[p->n++];
+    op->kind = kind;
+    op->dest = &op->result;
+    return op;
+}
+
+static double *loop_atom(Env *e, Toks *t) {
+    if (at_end(t)) return NULL;
+    Tok *k = &t->t[t->pos++];
+    if (k->t == T_NUM) return &k->num;
+    if (k->t != T_WORD || dict_find(k->text) || verb_find(e, k->text)) return NULL;
+    Value *v = env_get(e, k->text);
+    return v && v->t == V_NUM && !v->tainted && !v->untrusted ? &v->n : NULL;
+}
+
+/* Keep the same precedence and left-to-right rounding as parse_mul/add.
+   Division stays with the parser so a later zero still gets its error. */
+static double *loop_expr(LoopPlan *p, Env *e, Toks *t) {
+    double *sum = NULL;
+    LoopKind sign = L_ADD;
+    for (;;) {
+        double *term = loop_atom(e, t);
+        if (!term) return NULL;
+        while (at_op(t, '*')) {
+            t->pos++;
+            LoopOp *op = loop_emit(p, L_MUL);
+            if (!op || !(op->b = loop_atom(e, t))) return NULL;
+            op->a = term;
+            term = &op->result;
+        }
+        if (sum) {
+            LoopOp *op = loop_emit(p, sign);
+            if (!op) return NULL;
+            op->a = sum; op->b = term;
+            sum = &op->result;
+        } else sum = term;
+        if (at_end(t)) return sum;
+        if (!at_op(t, '+') && !at_op(t, '-')) return NULL;
+        sign = at_op(t, '+') ? L_ADD : L_SUB;
+        t->pos++;
+    }
+}
+
+static int loop_text(LoopPlan *p, Env *e, Value *dst, const char *s) {
+    if (dst->t != V_TEXT) return 0;
+    LoopOp *start = loop_emit(p, L_TEXT);
+    if (!start) return 0;
+    start->text = dst;
+    start->len = 1;  /* final zero */
+    while (*s) {
+        const char *hole = strchr(s, HOLE_OPEN);
+        size_t n = hole ? (size_t)(hole - s) : strlen(s);
+        if (n) {
+            LoopOp *op = loop_emit(p, L_COPY);
+            if (!op) return 0;
+            op->literal = s; op->len = n;
+            start->len += n;
+        }
+        if (!hole) break;
+        const char *end = strchr(hole + 1, HOLE_CLOSE);
+        Toks t;
+        if (!end || !cached_hole(hole_slot(hole + 1, (size_t)(end - hole - 1)), &t)) return 0;
+        double *number = loop_expr(p, e, &t);
+        LoopOp *op = loop_emit(p, L_NUMBER);
+        if (!number || !op) return 0;
+        op->a = number;
+        start->len += 64;  /* room for num_text */
+        s = end + 1;
+    }
+    return loop_emit(p, L_END) != NULL;
+}
+
+static int loop_compile(LoopPlan *p, Env *e, Lines *lines, int from, int to) {
+    for (int i = from; i < to; i++) {
+        SrcLine *s = &lines->l[i];
+        if (s->ntoks == 0) continue;
+        Toks t = { s->toks, s->ntoks, 0, 0 };
+        if (t.n < 4 || line_kind(s) != K_OTHER || !accept_word(&t, "set") || !t.t[1].name_ok) return 0;
+        Value *dst = env_get_here(e, t.t[t.pos++].text);
+        if (!dst || dst->untrusted || dst->tainted || !accept_word(&t, "to")) return 0;
+        if (t.n == 4 && t.t[3].t == T_STR) {
+            if (!loop_text(p, e, dst, t.t[3].text)) return 0;
+        } else {
+            if (dst->t != V_NUM) return 0;
+            int first = p->n;
+            double *value = loop_expr(p, e, &t);
+            if (!value) return 0;
+            if (p->n == first) {
+                LoopOp *op = loop_emit(p, L_STORE);
+                if (!op) return 0;
+                op->a = value;
+            }
+            /* Write the last operation straight into the variable. */
+            p->ops[p->n - 1].dest = &dst->n;
+        }
+    }
+    return p->n > 0;
+}
+
+/* The common case in a numbered list. Other numbers, including negative
+   zero and values needing rounding, still use Common's number formatter. */
+static char *loop_number(char *out, double n) {
+    if (n >= 1 && n <= 999999999999999.0 && (double)(uint64_t)n == n) {
+        uint64_t value = (uint64_t)n;
+        char digits[16], *end = digits + sizeof digits, *s = end;
+        do { *--s = (char)('0' + value % 10); value /= 10; } while (value);
+        memcpy(out, s, (size_t)(end - s));
+        return out + (end - s);
+    }
+    num_text(n, out, 64);
+    return out + strlen(out);
+}
+
+static int run_repeat_plan(Env *e, Lines *lines, int from, int to, int turns) {
+    LoopPlan *p = malloc(sizeof *p);
+    if (!p) return 0;
+    p->n = 0;
+    if (!loop_compile(p, e, lines, from, to)) { free(p); return 0; }
+    /* No text is read by the plan, only written. Reserve space before
+       running, keeping room for every template assigned to a name. */
+    for (int i = 0; i < p->n; i++) {
+        LoopOp *op = &p->ops[i];
+        if (op->kind != L_TEXT) continue;
+        for (int j = i + 1; j < p->n; j++) {
+            LoopOp *other = &p->ops[j];
+            if (other->kind == L_TEXT && other->text == op->text) {
+                if (other->len > op->len) op->len = other->len;
+                other->len = 0;
+            }
+        }
+        if (!op->len) continue;
+        char *data = realloc(op->text->s, op->len);
+        if (!data) { free(p); return 0; }
+        op->text->s = data;
+    }
+    char *out = NULL;
+    while (turns-- > 0) {
+        for (LoopOp *op = p->ops; op < p->ops + p->n; op++) {
+            switch (op->kind) {
+                case L_ADD: *op->dest = *op->a + *op->b; break;
+                case L_SUB: *op->dest = *op->a - *op->b; break;
+                case L_MUL: *op->dest = *op->a * *op->b; break;
+                case L_STORE: *op->dest = *op->a; break;
+                case L_TEXT: out = op->text->s; break;
+                case L_COPY: memcpy(out, op->literal, op->len); out += op->len; break;
+                case L_NUMBER: out = loop_number(out, *op->a); break;
+                case L_END: *out = 0; break;
+            }
+        }
+    }
+    free(p);
+    return 1;
+}
+
 /* Practice code gets 20000 steps: a line run, or a turn of a loop. */
 static void sandbox_step(Env *e) {
     if (e->sandbox && ++e->steps > 20000) fail("the practice code ran for too long (more than 20000 steps). Is a loop too big?");
@@ -3277,6 +3460,8 @@ static void exec_lines_inner(Env *e, Lines *L, int from, int to, Buf *out) {
                     if (done) break;
                 }
                 exec_lines(e, L, i + 1, end, out);
+                if (k == 0 && times >= 8 && cond_at < 0 && !e->sandbox && !e->stopped &&
+                    run_repeat_plan(e, L, i + 1, end, (int)times - 1)) break;
             }
             i = end + 1;
         }

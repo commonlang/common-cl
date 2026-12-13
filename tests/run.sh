@@ -40,6 +40,47 @@ create table guestbook (id integer primary key, name text, message text, posted 
 
 # 3. Small language checks
 t=$(mktemp -d)
+# Repeated assignments keep their order and number formatting. The same
+# text variable may need a larger buffer midway through a turn.
+cat > "$t/repeat.html" <<'PAGE'
+<cl>
+set n to 0
+set total to 0
+repeat 12 times
+  set n to n + 1
+  set total to total + n * 2 - 1
+  set saved to total
+  set label to "a longer string [total][n][n * 0.5] [n * 1000000000000000]"
+  set label to "[n] → [saved] [0 - n] [n * 0.125]"
+end
+show label
+show total
+</cl>
+PAGE
+[ "$(./cl "$t/repeat.html")" = "12 → 144 -12 1.5
+144" ] || fail "repeat numeric and text assignments"
+# A change of type, a visitor value or a later error must keep its usual meaning.
+cat > "$t/repeat.html" <<'PAGE'
+<cl>
+set n to 0
+set guest to query "guest"
+repeat 10 times
+  set n to n + 1
+  set label to n
+  set label to "[guest] [label]"
+end
+show label
+include label
+</cl>
+PAGE
+out=$(./cl "$t/repeat.html" 'guest=%3Cb%3E')
+echo "$out" | grep -q '&lt;b&gt; 10' || fail "repeat escapes visitor text"
+echo "$out" | grep -q 'cannot take a name that came from a visitor' || fail "repeat keeps visitor marks"
+printf '<cl>set n to 9\nrepeat 10 times\nset n to n - 1\nset x to 1 / n\nend</cl>' > "$t/repeat.html"
+./cl "$t/repeat.html" | grep -q 'Line 4: cannot divide by zero' || fail "repeat later division error"
+printf '<cl>show try form "code"</cl>' > "$t/repeat.html"
+./cl "$t/repeat.html" "" 'code=set+n+to+0%0Arepeat+15000+times%0Aset+n+to+n+%2B+1%0Aend' | grep -q 'more than 20000 steps' || fail "repeat keeps the practice step limit"
+
 printf '<cl>show Hello there</cl>' > $t/q.html
 ./cl $t/q.html | grep -q 'need to be in double quotes: show &quot;Hello there&quot;' || fail "forgiving hint for unquoted show"
 printf '<cl>set greeting to Good morning</cl>' > $t/q2.html
